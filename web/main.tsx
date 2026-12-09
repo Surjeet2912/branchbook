@@ -47,6 +47,7 @@ function App() {
   const [customers, setCustomers] = useState<Array<{_id:string;name:string}>>([]);
   const [move, setMove] = useState<Booking>();
   const [appointments, setAppointments] = useState<Booking[]>([]);
+  const [alerts, setAlerts] = useState<Array<{_id:string;message:string}>>([]);
   const [report, setReport] = useState<Report>();
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -103,9 +104,10 @@ function App() {
     return () => { current = false; };
   }, [branch, ids, date, preferred, refresh, catalog, move, token]);
   useEffect(() => {
-    if (!token || !user || !['owner','manager','receptionist'].includes(user.role)) { setCustomers([]); return; }
-    api<Array<{_id:string;name:string}>>('/customers', token).then(setCustomers).catch(e => setError(e.message));
-  }, [token, user]);
+    setCustomer('');
+    if (!branch || !token || !user || !['owner','manager','receptionist'].includes(user.role)) { setCustomers([]); return; }
+    api<Array<{_id:string;name:string}>>('/customers?' + new URLSearchParams({ branch }), token).then(setCustomers).catch(e => setError(e.message));
+  }, [token, user, branch]);
   const query = new URLSearchParams({ page:String(page), sort:'asc' });
   if (filter) query.set('branch', filter);
   if (status) query.set('status', status);
@@ -117,6 +119,8 @@ function App() {
     api<{items:Booking[];total:number}>('/bookings?' + query, token).then(data => {
       if (current) { setAppointments(data.items); setTotal(data.total); }
     }).catch(e => { if (current) setError(e.message); });
+    if (user.role === 'customer')
+      api<Array<{_id:string;message:string}>>('/alerts', token).then(data => { if (current) setAlerts(data); }).catch(e => { if (current) setError(e.message); });
     if (view === 'desk' && user.role !== 'customer')
       api<Report>('/dashboard?' + query, token).then(data => { if (current) setReport(data); }).catch(e => { if (current) setError(e.message); });
     return () => { current = false; };
@@ -154,7 +158,7 @@ function App() {
       </nav>
       {user ? <button className="plain" onClick={() => {
         sessionStorage.removeItem('branchbook'); setToken(''); setUser(undefined); setView('book');
-        setMove(undefined); setFilter(''); setReport(undefined); setAppointments([]);
+        setMove(undefined); setFilter(''); setReport(undefined); setAppointments([]); setAlerts([]);
       }}>Sign out</button> : <a className="plain" href="#account">Sign in</a>}</div></header>
     <main>
       <section className="hero"><p className="eyebrow">{view === 'book' ? business?.name ?? 'Branchbook' : user?.name}</p>
@@ -181,7 +185,11 @@ function App() {
           <label>First service provider<select value={preferred} onChange={e => {setPreferred(e.target.value);setStart(undefined);}}>
             <option value="">Any available</option>{catalog?.employees.filter(p => p.tenant === tenant && p.skills.includes(selected[0]?.skill)).map(p => <option key={p._id} value={p._id}>{p.name}</option>)}</select></label>
         </div><div className="slots">{slots.map(ms => <button key={ms} aria-pressed={ms === start} className={ms === start ? 'selected' : ''} onClick={() => setStart(ms)}>{time(ms)}</button>)}</div>
-        {slots.length === 0 && <p className="muted">{!ids.length ? 'Select a service to see available times.' : loaded ? 'No times available on this date.' : 'Checking availability…'}</p>}</section>
+        {slots.length === 0 && <p className="muted">{!ids.length ? 'Select a service to see available times.' : loaded ? 'No times available on this date.' : 'Checking availability…'}</p>}
+        {loaded && !slots.length && user?.role === 'customer' && !move && <button disabled={busy} onClick={() => void run(async () => {
+          await api('/waitlist', token, { branch, date, services: ids });
+          setNotice('You’re on the waitlist. Open Appointments to check for an alert.');
+        })}>Join waitlist</button>}</section>
       </div><aside><section className="card summary"><h2>Your visit</h2><p className="muted">{locationRow?.name ?? 'Select a branch'}</p>
         {selected.length ? <ol>{selected.map(s => <li key={s._id}>{s.name}</li>)}</ol> : <p className="muted">Select services to build your visit.</p>}
         <div className="total"><span>{duration} min{start ? ' · ' + time(start) : ''}</span><strong>{fmt(move?.total ?? price)}</strong></div>
@@ -225,6 +233,9 @@ function App() {
               <div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
           {report.rows.map(r => <div className="bar" key={r._id}><span>{catalog?.branches.find(b=>b._id===r._id)?.name}</span>
             <meter min={0} max={Math.max(1,...report.rows.map(x=>x.appointments))} value={r.appointments}/><span>{r.appointments}</span></div>)}
+        </section>}
+        {user?.role === 'customer' && alerts.length > 0 && <section className="card"><h2>Notifications</h2>
+          <ul>{alerts.map(alert => <li key={alert._id}>{alert.message}</li>)}</ul>
         </section>}
         <section className="card"><h2>Appointments</h2><div className="table-wrap"><table>
           <thead><tr><th>Starts at</th><th>Services</th><th>Status</th><th>Balance</th><th>Actions</th></tr></thead><tbody>

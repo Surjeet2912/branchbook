@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { compare, hash } from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
@@ -69,7 +69,7 @@ app.get('/api/catalog', async (_req, res) => {
 });
 app.post('/api/login', async (req, res) => {
   const { email, password } = req.body ?? {};
-  if (typeof email !== 'string' || typeof password !== 'string' || password.length > 128) throw new Problem(400, 'Enter an email and password');
+  if (typeof email !== 'string' || typeof password !== 'string' || Buffer.byteLength(password) > 72) throw new Problem(400, 'Enter an email and password');
   const user = await store.users.findOne({ email: email.trim().toLowerCase() });
   if (!user || !await compare(password, user.hash)) throw new Problem(401, 'Email or password is incorrect');
   res.json({ token: tokenFor(user), user: profile(user) });
@@ -118,6 +118,30 @@ app.use('/api', async (req, res, next) => {
   res.locals.user = await authenticate(req.get('authorization')?.replace(/^Bearer /, '') ?? '');
   next();
 });
+app.get('/api/alerts', async (_req, res) => {
+  const user: User = res.locals.user;
+  res.json(await store.alerts.find({ tenant: user.tenant, customer: user._id }).sort({ at: -1 }).limit(20).toArray());
+});
+app.post('/api/waitlist', async (req, res) => {
+  const user: User = res.locals.user;
+  if (user.role !== 'customer') throw new Problem(403, 'Only customers can join the waitlist');
+  const { branch, services, date } = req.body ?? {};
+  if (typeof branch !== 'string' || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    !Array.isArray(services) || !services.length || services.length > 5 || services.some(id => typeof id !== 'string'))
+    throw new Problem(400, 'Select a branch, services and date');
+  const location = await store.branches.findOne({ _id: branch, tenant: user.tenant });
+  if (!location) throw new Problem(403, 'Branch access denied');
+  const day = DateTime.fromISO(date, { zone: location.zone });
+  const now = Date.now();
+  if (!day.isValid || day.plus({ days: 1 }).toMillis() < now || day.toMillis() > now + 90 * 1440 * minute)
+    throw new Problem(400, 'Date must be within the booking window');
+  await store.load(branch, services, day.toMillis(), day.plus({ days: 1 }).toMillis());
+  const _id = createHash('sha256').update(JSON.stringify([user._id, branch, date, services])).digest('hex');
+  await store.waitlist.updateOne({ _id }, {
+    $setOnInsert: { _id, tenant: user.tenant, customer: user._id, branch, date, services }
+  }, { upsert: true });
+  res.status(201).json({ joined: true });
+});
 app.get('/api/me', (_req, res) => { res.json(profile(res.locals.user)); });
 function bookingFilter(req: Request, user: User) {
   const q: Record<string, unknown> = {};
@@ -144,10 +168,15 @@ app.get('/api/bookings', async (req, res) => {
 app.get('/api/customers', async (req, res) => {
   const user: User = res.locals.user;
   if (!['owner','manager','receptionist'].includes(user.role)) throw new Problem(403, 'Access denied');
+  const branch = req.query.branch;
+  if (typeof branch !== 'string') throw new Problem(400, 'Select a branch');
+  const location = await store.branches.findOne({ _id: branch, tenant: user.tenant });
+  if (!location || user.role !== 'owner' && !user.branches.includes(branch)) throw new Problem(403, 'Branch access denied');
+  const directoryScope = user.role === 'owner' ? {} : { branches: branch };
   // Only customer identifiers and display names are needed at the desk.
   const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 50) : '';
   const escaped = search.replace(/[|\\{}()[\]^$+*?.]/g, '\\$&');
-  res.json(await store.users.find({ tenant: user.tenant, role: 'customer', name: { $regex: escaped, $options: 'i' } },
+  res.json(await store.users.find({ tenant: user.tenant, role: 'customer', ...directoryScope, name: { $regex: escaped, $options: 'i' } },
     { projection: { name: 1 } }).sort({ name: 1 }).limit(100).toArray());
 });
 app.get('/api/dashboard', async (req, res) => {
@@ -233,8 +262,8 @@ let running = false;
 setInterval(async () => {
   if (running) return;
   running = true;
-  try { await store.expireHolds(emit); }
-  catch (error) { console.error('Hold expiry job failed:', (error as Error).message); }
+  try { await store.expireHolds(emit); await store.remind(); }
+  catch (error) { console.error('Booking job failed:', (error as Error).message); }
   finally { running = false; }
 }, 20_000).unref();
 http.listen(port, () => console.log('Branchbook API on port ' + port));

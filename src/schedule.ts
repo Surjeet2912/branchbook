@@ -19,7 +19,7 @@ export interface Segment { service: string; employee: string; resources: string[
 export interface Booking {
   _id: string; tenant: string; branch: string; customer: string; start: number; end: number;
   segments: Segment[]; serviceIds: string[]; total: number; due: number;
-  status: 'held' | 'confirmed' | 'cancelled' | 'completed' | 'expired'; expires: number; paid: number;
+  status: 'held' | 'confirmed' | 'cancelled' | 'completed' | 'expired'; expires: number; paid: number; reminderFor?: number;
 }
 export const minute = 60_000;
 export const overlap = (a: {start:number;end:number}, b: {start:number;end:number}) =>

@@ -44,7 +44,7 @@ try {
     }))));
     const customers: User[] = Array.from({ length: index === 0 ? 34 : 33 }, (_, i) => ({
       _id: tenant + '-customer-' + i, tenant, email: i === 0 ? 'customer@studio' + (index + 1) + '.test' : 'client' + i + '@studio' + (index + 1) + '.test',
-      hash: password, name: 'Client ' + (i + 1), role: 'customer', branches: []
+      hash: password, name: 'Client ' + (i + 1), role: 'customer', branches: [branchIds[i % branchIds.length]]
     }));
     const staff: User[] = (['owner', 'manager', 'receptionist', 'provider'] as const).map(role => ({
       _id: role === 'provider' ? employees[0]._id : tenant + '-' + role, tenant,
