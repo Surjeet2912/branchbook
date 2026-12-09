@@ -8,7 +8,7 @@ import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import Stripe from 'stripe';
 import { DateTime } from 'luxon';
-import { Problem, Store, scoped, mayRead, type User } from './store.js';
+import { Problem, Store, mayRead, type User } from './store.js';
 import { minute, plan, type Booking } from './schedule.js';
 
 const secret = process.env.JWT_SECRET;
@@ -99,7 +99,14 @@ app.get('/api/availability', async (req, res) => {
   if (!day.isValid || day.plus({ days: 1 }).toMillis() < now || day.toMillis() > now + 90 * 1440 * minute)
     throw new Problem(400, 'Date must be within the booking window');
   const end = day.plus({ days: 1 }).toMillis();
-  const ctx = await store.load(branch, ids, day.toMillis(), end);
+  let exclude: string | undefined;
+  if (typeof req.query.previous === 'string') {
+    const user = await authenticate(req.get('authorization')?.replace(/^Bearer /, '') ?? '');
+    const previous = await store.bookings.findOne({ _id: req.query.previous, branch, status: 'confirmed' });
+    if (!previous || !mayRead(user, previous) || user.role === 'provider') throw new Problem(404, 'Appointment not found');
+    exclude = previous._id;
+  }
+  const ctx = await store.load(branch, ids, day.toMillis(), end, undefined, exclude);
   const starts: number[] = [];
   const step = 15 * minute;
   for (let start = Math.ceil(Math.max(day.toMillis(), now + step) / step) * step; start < end; start += step)
@@ -122,7 +129,7 @@ function bookingFilter(req: Request, user: User) {
     if (q.branch && !user.branches.includes(req.query.branch)) throw new Problem(403, 'Branch access denied');
     q.branch = req.query.branch;
   }
-  if (typeof req.query.status === 'string' && ['confirmed','completed','cancelled','held'].includes(req.query.status)) q.status = req.query.status;
+  if (typeof req.query.status === 'string' && ['confirmed','completed','cancelled','held','expired'].includes(req.query.status)) q.status = req.query.status;
   const from = Number(req.query.from), to = Number(req.query.to);
   if (Number.isFinite(from) || Number.isFinite(to)) q.start = { ...(Number.isFinite(from) ? { $gte: from } : {}), ...(Number.isFinite(to) ? { $lt: to } : {}) };
   return q;
@@ -169,7 +176,7 @@ app.get('/api/dashboard', async (req, res) => {
     customers: await store.bookings.distinct('customer', filter).then(ids => ids.length) });
 });
 
-function readBooking(req: Request, mode: unknown) {
+function readBooking(req: Request, mode: unknown): Parameters<Store["reserve"]>[1] {
   const { branch, services, start, preferred, customer } = req.body ?? {};
   if (typeof branch !== 'string' || !Array.isArray(services) || services.some(x => typeof x !== 'string') ||
     typeof start !== 'number' || (preferred !== undefined && typeof preferred !== 'string') ||
@@ -222,4 +229,12 @@ app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 await store.init();
+let running = false;
+setInterval(async () => {
+  if (running) return;
+  running = true;
+  try { await store.expireHolds(emit); }
+  catch (error) { console.error('Hold expiry job failed:', (error as Error).message); }
+  finally { running = false; }
+}, 20_000).unref();
 http.listen(port, () => console.log('Branchbook API on port ' + port));

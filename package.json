@@ -4,10 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test tests/*.test.ts",
-    "dev": "tsx watch src/server.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "dev": "node --watch --import tsx src/server.ts",
     "web": "vite --host 0.0.0.0",
-    "seed": "tsx src/seed.ts",
+    "seed": "node --import tsx src/seed.ts",
     "check": "tsc --noEmit",
     "build": "vite build"
   },

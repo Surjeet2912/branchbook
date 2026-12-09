@@ -81,7 +81,7 @@ export class Store {
       const now = Date.now();
       const { ids, start, preferred, mode } = input;
       if (!ids.length || ids.length > 5 || !Number.isSafeInteger(start) || start % (15 * minute) ||
-        start < now + 15 * minute || start > now + 90 * 1440 * minute) throw new Problem(400, 'Invalid booking time or services');
+        start < now + (mode === 'onsite' || input.previous ? 15 : 40) * minute || start > now + 90 * 1440 * minute) throw new Problem(400, 'Invalid booking time or services');
       const prior = input.previous ? await this.bookings.findOne({ _id: input.previous, tenant: branch.tenant }, { session }) : null;
       if (input.previous && (!prior || !mayRead(user, prior))) throw new Problem(404, 'Appointment not found');
       if (prior && (prior.branch !== input.branch || prior.status !== 'confirmed')) throw new Problem(409, 'Appointment cannot be moved');
@@ -122,6 +122,20 @@ export class Store {
       await this.audit(user._id, before.tenant, status, before, after, session);
       return after;
     });
+  }
+  async expireHolds(onChange: (booking: Booking) => void) {
+    const stale = await this.bookings.find({ status: 'held', expires: { $lte: Date.now() } }).limit(100).toArray();
+    for (const booking of stale) {
+      const expired = await this.locked(booking.tenant, async session => {
+        const before = await this.bookings.findOne({ _id: booking._id, status: 'held', expires: { $lte: Date.now() } }, { session });
+        if (!before) return null;
+        const after: Booking = { ...before, status: 'expired' };
+        await this.bookings.replaceOne({ _id: before._id }, after, { session });
+        await this.audit('system', before.tenant, 'hold expired', before, after, session);
+        return after;
+      });
+      if (expired) onChange(expired);
+    }
   }
   async settle(intent: string, id: string, cents: number) {
     const initial = await this.bookings.findOne({ _id: id });
